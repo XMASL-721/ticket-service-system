@@ -1,0 +1,94 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: ticket-gateway
+  cloud:
+    # ==================== Nacos 注册中心 ====================
+    nacos:
+      discovery:
+        server-addr: 127.0.0.1:8848
+        namespace: public
+        group: DEFAULT_GROUP
+      config:
+        server-addr: 127.0.0.1:8848
+        file-extension: yml
+
+    # ==================== Sentinel 限流 ====================
+    sentinel:
+      transport:
+        dashboard: 127.0.0.1:8858
+        port: 8719
+
+    # ==================== Gateway 路由配置 ====================
+    gateway:
+      # 开启从注册中心获取服务列表（lb://服务名）
+      discovery:
+        locator:
+          enabled: false
+      routes:
+        # ---------- 认证服务 ----------
+        - id: ticket-auth
+          uri: lb://ticket-auth
+          predicates:
+            - Path=/api/auth/**
+          filters:
+            - StripPrefix=0
+
+        # ---------- 用户服务 ----------
+        - id: ticket-user
+          uri: lb://ticket-user
+          predicates:
+            - Path=/api/user/**
+          filters:
+            - StripPrefix=0
+
+        # ---------- 内容服务（主页/分类/节目） ----------
+        - id: ticket-content
+          uri: lb://ticket-content
+          predicates:
+            - Path=/api/content/**
+          filters:
+            - StripPrefix=0
+
+        # ---------- 订单服务 ----------
+        - id: ticket-order
+          uri: lb://ticket-order
+          predicates:
+            - Path=/api/order/**
+          filters:
+            - StripPrefix=0
+
+        # ---------- 购票服务 ----------
+        - id: ticket-purchase
+          uri: lb://ticket-purchase
+          predicates:
+            - Path=/api/purchase/**
+          filters:
+            - StripPrefix=0
+
+# ==================== 网关鉴权配置 ====================
+gateway:
+  auth:
+    secret: ticket-platform-jwt-secret-key
+    white-list:
+      - /api/auth/login
+      - /api/auth/register
+      - /api/auth/captcha
+      - /api/auth/refresh
+      - /api/content/home
+      - /api/content/category/**
+      - /api/content/show/**
+      - /doc.html
+      - /swagger-resources/**
+      - /v2/api-docs/**
+      - /webjars/**
+      - /actuator/**
+
+# ==================== 日志 ====================
+logging:
+  level:
+    root: info
+    com.ticket.gateway: debug
+    org.springframework.cloud.gateway: info

@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<!--
+    本地消息表 Mapper XML
+
+    设计说明：
+    1. 本地消息表是购票服务数据一致性的核心组件
+    2. 购票主流程：insert 一条 PENDING 消息（单次写入，性能可控）
+    3. 补偿任务：扫描 PENDING 消息重试发送到 Kafka
+    4. 对账任务：统计 PENDING 消息数量判断"在途"操作
+
+    性能考量：
+    - insert 操作：购票主流程中执行，必须快（< 5ms）
+    - select 操作：补偿任务中执行，频率低（30秒一次），可以慢一点
+    - update 操作：Kafka 回调或补偿任务中执行，频率低
+-->
+<mapper namespace="com.ticket.purchase.mapper.PurchaseMessageMapper">
+
+    <!-- 结果映射 -->
+    <resultMap id="BaseResultMap" type="com.ticket.purchase.entity.PurchaseMessage">
+        <id column="id" property="id"/>
+        <result column="order_no" property="orderNo"/>
+        <result column="show_id" property="showId"/>
+        <result column="session_id" property="sessionId"/>
+        <result column="ticket_level_id" property="ticketLevelId"/>
+        <result column="user_id" property="userId"/>
+        <result column="quantity" property="quantity"/>
+        <result column="msg_status" property="msgStatus"/>
+        <result column="retry_count" property="retryCount"/>
+        <result column="max_retry" property="maxRetry"/>
+        <result column="next_retry_time" property="nextRetryTime"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_time" property="updateTime"/>
+        <result column="create_by" property="createBy"/>
+        <result column="update_by" property="updateBy"/>
+        <result column="deleted" property="deleted"/>
+    </resultMap>
+
+    <!-- 基础列列表 -->
+    <sql id="Base_Column_List">
+        id, order_no, show_id, session_id, ticket_level_id,
+        user_id, quantity, msg_status, retry_count, max_retry,
+        next_retry_time, create_time, update_time, create_by, update_by, deleted
+    </sql>
+
+    <!--
+        查询待重试的消息列表
+
+        查询条件：
+        1. msg_status = 'PENDING'（只处理待发送的消息）
+        2. next_retry_time < #{now}（已到重试时间，指数退避控制）
+        3. retry_count < max_retry（未超过最大重试次数）
+        4. deleted = 0（未被逻辑删除）
+
+        排序：next_retry_time ASC（优先处理最早需要重试的消息）
+        限制：LIMIT #{limit}（避免单次处理过多导致任务超时）
+
+        索引建议：
+        CREATE INDEX idx_msg_status_retry
+        ON purchase_message (msg_status, next_retry_time, retry_count, max_retry, deleted);
+
+        此索引覆盖所有 WHERE 条件，查询效率最高
+    -->
+    <select id="selectPendingMessages" resultMap="BaseResultMap">
+        SELECT
+        <include refid="Base_Column_List"/>
+        FROM purchase_message
+        WHERE msg_status = 'PENDING'
+          AND next_retry_time &lt; #{now}
+          AND retry_count &lt; max_retry
+          AND deleted = 0
+        ORDER BY next_retry_time ASC
+        LIMIT #{limit}
+    </select>
+
+    <!--
+        统计指定节目 + 票档下 PENDING 状态的消息总数量
+
+        对账任务使用：
+        如果存在 PENDING 消息，说明有"在途"的扣减操作
+        此时 Redis 库存少于 DB 库存是正常的（Redis 已扣但 DB 还没更新）
+        不应触发对账修复
+
+        索引建议：
+        CREATE INDEX idx_show_level_status
+        ON purchase_message (show_id, ticket_level_id, msg_status, deleted);
+    -->
+    <select id="countPendingByShow" resultType="int">
+        SELECT COUNT(*)
+        FROM purchase_message
+        WHERE show_id = #{showId}
+          AND ticket_level_id = #{ticketLevelId}
+          AND msg_status = 'PENDING'
+          AND deleted = 0
+    </select>
+
+    <!--
+        更新消息状态
+
+        调用场景：
+        1. Kafka 发送成功后：PENDING -> SUCCESS
+        2. 超过最大重试次数：PENDING -> FAILED
+
+        只更新 msg_status 和 update_time，保持简单
+    -->
+    <update id="updateStatus">
+        UPDATE purchase_message
+        SET msg_status = #{status},
+            update_time = NOW()
+        WHERE id = #{id}
+          AND deleted = 0
+    </update>
+
+    <!--
+        更新重试信息（指数退避）
+
+        每次重试失败后调用：
+        - retry_count + 1
+        - next_retry_time = 传入的新时间（由 Java 层计算）
+
+        指数退避计算（Java 层）：
+        第1次失败：nextRetryTime = now + 30s * 2^1 = now + 60s
+        第2次失败：nextRetryTime = now + 30s * 2^2 = now + 120s
+        第3次失败：nextRetryTime = now + 30s * 2^3 = now + 240s
+        第4次失败：nextRetryTime = now + 30s * 2^4 = now + 480s
+    -->
+    <update id="updateRetryInfo">
+        UPDATE purchase_message
+        SET retry_count = #{retryCount},
+            next_retry_time = #{nextRetryTime},
+            update_time = NOW()
+        WHERE id = #{id}
+          AND deleted = 0
+    </update>
+
+</mapper>

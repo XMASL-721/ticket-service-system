@@ -1,0 +1,13 @@
+spring:
+  application:
+    name: ticket-gateway
+  cloud:
+    nacos:
+      config:
+        server-addr: 127.0.0.1:8848
+        file-extension: yml
+        # 共享配置（多个服务共用的配置）
+        shared-configs:
+          - data-id: common-config.yml
+            group: DEFAULT_GROUP
+            refresh: true

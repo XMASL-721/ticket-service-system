@@ -1,0 +1,94 @@
+server:
+  port: 8085
+
+spring:
+  application:
+    name: ticket-purchase
+  datasource:
+    url: jdbc:mysql://127.0.0.1:3306/ticket_purchase?useUnicode=true&characterEncoding=utf-8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
+    username: root
+    password: 123456
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      # 购票服务连接池配置
+      # 购票主流程只做单次 insert（本地消息表），连接数不需要太大
+      # 对账任务会批量查询，但频率低（5分钟一次）
+      minimum-idle: 10
+      maximum-pool-size: 30
+      idle-timeout: 30000
+      max-lifetime: 1800000
+      connection-timeout: 30000
+  redis:
+    host: 127.0.0.1
+    port: 6379
+    database: 0
+    lettuce:
+      pool:
+        # Redis 是购票服务的核心依赖（Lua 脚本 + 分布式锁 + 限流）
+        # 连接池需要足够大，支撑高并发
+        max-active: 50
+        max-idle: 20
+        min-idle: 10
+        max-wait: 3000ms
+  kafka:
+    bootstrap-servers: 127.0.0.1:9092
+    # 生产者配置
+    producer:
+      # acks=all 保证消息不丢失（所有 ISR 副本都确认）
+      # 高并发场景下可考虑 acks=1（仅 leader 确认）提升性能
+      acks: all
+      retries: 3
+      batch-size: 16384
+      buffer-memory: 33554432
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+    # 消费者配置（本服务主要作为生产者，但补偿任务可能需要消费回滚消息）
+    consumer:
+      group-id: ticket-purchase-group
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    # Listener 配置
+    listener:
+      # 手动 ACK 模式，保证消息不丢失
+      ack-mode: manual
+      concurrency: 3
+  cloud:
+    nacos:
+      discovery:
+        server-addr: 127.0.0.1:8848
+      config:
+        server-addr: 127.0.0.1:8848
+        file-extension: yml
+    sentinel:
+      transport:
+        dashboard: 127.0.0.1:8858
+
+# MyBatis-Plus 配置
+mybatis-plus:
+  mapper-locations: classpath*:/mapper/**/*.xml
+  type-aliases-package: com.ticket.purchase.entity
+  configuration:
+    map-underscore-to-camel-case: true
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+  global-config:
+    db-config:
+      logic-delete-field: deleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+      id-type: assign_id
+
+# Redisson 分布式锁配置
+# 购票服务大量使用分布式锁，需要合理配置
+# 锁等待时间过短会导致大量请求被拒绝
+# 锁等待时间过长会导致请求堆积
+# 建议：waitTime=1s, leaseTime=5s（购票场景快速失败）
+
+# 日志配置
+logging:
+  level:
+    com.ticket.purchase: debug
+    com.ticket.common: debug
+    org.springframework.data.redis: info
+    org.apache.kafka: warn

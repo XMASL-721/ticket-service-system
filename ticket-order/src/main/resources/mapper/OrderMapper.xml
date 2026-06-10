@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.ticket.order.mapper.OrderMapper">
+
+    <!-- 结果映射 -->
+    <resultMap id="BaseResultMap" type="com.ticket.order.entity.Order">
+        <id column="id" property="id"/>
+        <result column="order_no" property="orderNo"/>
+        <result column="user_id" property="userId"/>
+        <result column="show_id" property="showId"/>
+        <result column="session_id" property="sessionId"/>
+        <result column="ticket_level_id" property="ticketLevelId"/>
+        <result column="quantity" property="quantity"/>
+        <result column="unit_price" property="unitPrice"/>
+        <result column="total_amount" property="totalAmount"/>
+        <result column="status" property="status"/>
+        <result column="pay_time" property="payTime"/>
+        <result column="expire_time" property="expireTime"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_time" property="updateTime"/>
+        <result column="create_by" property="createBy"/>
+        <result column="update_by" property="updateBy"/>
+        <result column="deleted" property="deleted"/>
+    </resultMap>
+
+    <!-- OrderVO 结果映射 -->
+    <resultMap id="OrderVOResultMap" type="com.ticket.order.vo.OrderVO">
+        <result column="order_no" property="orderNo"/>
+        <result column="show_title" property="showTitle"/>
+        <result column="session_name" property="sessionName"/>
+        <result column="ticket_level_name" property="ticketLevelName"/>
+        <result column="quantity" property="quantity"/>
+        <result column="unit_price" property="unitPrice"/>
+        <result column="total_amount" property="totalAmount"/>
+        <result column="status" property="status"/>
+        <result column="status_desc" property="statusDesc"/>
+        <result column="pay_time" property="payTime"/>
+        <result column="expire_time" property="expireTime"/>
+        <result column="create_time" property="createTime"/>
+    </resultMap>
+
+    <!-- 通用字段列表 -->
+    <sql id="Base_Column_List">
+        id, order_no, user_id, show_id, session_id, ticket_level_id,
+        quantity, unit_price, total_amount, status, pay_time, expire_time,
+        create_time, update_time, create_by, update_by, deleted
+    </sql>
+
+    <!-- 根据订单编号查询 -->
+    <select id="selectByOrderNo" resultMap="BaseResultMap">
+        SELECT <include refid="Base_Column_List"/>
+        FROM ticket_order
+        WHERE order_no = #{orderNo}
+          AND deleted = 0
+    </select>
+
+    <!-- 根据用户ID分页查询订单列表 -->
+    <select id="selectByUserId" resultMap="OrderVOResultMap">
+        SELECT
+            o.order_no,
+            o.quantity,
+            o.unit_price,
+            o.total_amount,
+            o.status,
+            o.pay_time,
+            o.expire_time,
+            o.create_time
+        FROM ticket_order o
+        WHERE o.user_id = #{userId}
+          AND o.deleted = 0
+        <if test="status != null">
+            AND o.status = #{status}
+        </if>
+        ORDER BY o.create_time DESC
+    </select>
+
+    <!-- 乐观状态更新（CAS） -->
+    <update id="updateStatus">
+        UPDATE ticket_order
+        SET status = #{toStatus},
+            update_time = NOW()
+        WHERE order_no = #{orderNo}
+          AND status = #{fromStatus}
+          AND deleted = 0
+    </update>
+
+</mapper>

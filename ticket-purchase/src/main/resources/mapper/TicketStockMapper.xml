@@ -1,0 +1,154 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<!--
+    票务库存 Mapper XML
+
+    设计说明：
+    1. 购票主流程不走此表（走 Redis Lua），DB 只做最终一致校验
+    2. 乐观锁（version）防止并发更新丢失
+    3. 逻辑删除（deleted）支持库存数据的软删除
+-->
+<mapper namespace="com.ticket.purchase.mapper.TicketStockMapper">
+
+    <!-- 结果映射 -->
+    <resultMap id="BaseResultMap" type="com.ticket.purchase.entity.TicketStock">
+        <id column="id" property="id"/>
+        <result column="show_id" property="showId"/>
+        <result column="session_id" property="sessionId"/>
+        <result column="ticket_level_id" property="ticketLevelId"/>
+        <result column="total_stock" property="totalStock"/>
+        <result column="remaining_stock" property="remainingStock"/>
+        <result column="locked_stock" property="lockedStock"/>
+        <result column="version" property="version"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_time" property="updateTime"/>
+        <result column="create_by" property="createBy"/>
+        <result column="update_by" property="updateBy"/>
+        <result column="deleted" property="deleted"/>
+    </resultMap>
+
+    <!-- 基础列列表（避免 SELECT *，只查需要的列） -->
+    <sql id="Base_Column_List">
+        id, show_id, session_id, ticket_level_id,
+        total_stock, remaining_stock, locked_stock,
+        version, create_time, update_time, create_by, update_by, deleted
+    </sql>
+
+    <!--
+        根据节目ID + 票档ID 查询库存记录
+
+        使用场景：
+        1. 购票前校验库存是否存在
+        2. 对账任务获取 DB 真实库存与 Redis 比对
+        3. 回滚库存时获取 totalStock 作为回滚上限
+
+        注意：一个 showId + ticketLevelId 组合对应唯一一条库存记录
+        但不同 sessionId 可能有不同的库存，此处简化查询（不含 sessionId 条件）
+        实际业务中如果同一 showId+levelId 有多个 sessionId，需要加上 sessionId 条件
+    -->
+    <select id="selectByShowAndLevel" resultMap="BaseResultMap">
+        SELECT
+        <include refid="Base_Column_List"/>
+        FROM ticket_stock
+        WHERE show_id = #{showId}
+          AND ticket_level_id = #{ticketLevelId}
+          AND deleted = 0
+        LIMIT 1
+    </select>
+
+    <!--
+        查询剩余可用库存数量（轻量查询，只返回 remainingStock 字段）
+
+        对账任务使用：快速获取 DB 库存值与 Redis 比对
+        不查询完整记录，减少数据传输量
+    -->
+    <select id="selectRemainingStock" resultType="java.lang.Integer">
+        SELECT remaining_stock
+        FROM ticket_stock
+        WHERE show_id = #{showId}
+          AND ticket_level_id = #{ticketLevelId}
+          AND deleted = 0
+        LIMIT 1
+    </select>
+
+    <!--
+        乐观锁扣减库存
+
+        核心逻辑：
+        UPDATE ticket_stock
+        SET remaining_stock = remaining_stock - #{quantity},
+            version = version + 1,
+            update_time = NOW()
+        WHERE id = #{id}
+          AND version = #{version}
+          AND remaining_stock >= #{quantity}
+          AND deleted = 0
+
+        返回受影响行数：
+        - 1: 扣减成功
+        - 0: 乐观锁冲突 或 库存不足
+
+        使用场景：
+        1. 对账任务修正 DB 库存
+        2. 库存初始化/调整
+
+        注意：购票主流程不走此 SQL（走 Redis Lua），这里只是 DB 层兜底
+    -->
+    <update id="deductStockWithVersion">
+        UPDATE ticket_stock
+        SET remaining_stock = remaining_stock - #{quantity},
+            version = version + 1,
+            update_time = NOW()
+        WHERE id = #{id}
+          AND version = #{version}
+          AND remaining_stock >= #{quantity}
+          AND deleted = 0
+    </update>
+
+    <!--
+        回滚库存（增加剩余库存，减少锁定库存）
+
+        订单超时/取消时调用，将已锁定的票释放回可售池：
+        remaining_stock += quantity
+        locked_stock -= quantity
+
+        使用场景：
+        1. 订单超时未支付（15分钟）
+        2. 用户主动取消订单
+        3. 支付失败
+    -->
+    <update id="restoreStock">
+        UPDATE ticket_stock
+        SET remaining_stock = remaining_stock + #{quantity},
+            locked_stock = GREATEST(locked_stock - #{quantity}, 0),
+            update_time = NOW()
+        WHERE id = #{id}
+          AND deleted = 0
+    </update>
+
+    <!--
+        锁定库存（减少剩余库存，增加锁定库存）
+
+        订单创建成功后调用，将票从可售状态转为锁定状态：
+        remaining_stock -= quantity
+        locked_stock += quantity
+
+        使用场景：
+        订单服务消费 Kafka 消息后，调用此 SQL 锁定库存
+        等待用户支付，支付成功后锁定库存转为已售
+
+        注意：这里也检查 remaining_stock >= quantity，防止超锁
+    -->
+    <update id="lockStock">
+        UPDATE ticket_stock
+        SET remaining_stock = remaining_stock - #{quantity},
+            locked_stock = locked_stock + #{quantity},
+            update_time = NOW()
+        WHERE id = #{id}
+          AND remaining_stock >= #{quantity}
+          AND deleted = 0
+    </update>
+
+</mapper>
